@@ -10,6 +10,7 @@ import soundfile as sf
 import torch
 
 import db
+import durable
 
 
 class MissingInput(Exception):
@@ -316,10 +317,10 @@ def srt_ts(t):
 
 
 def write_outputs(d, row, utts, gap_seconds):
-    with open(os.path.join(d, "transcript.json"), "w") as f:
+    with durable.open_atomic(os.path.join(d, "transcript.json")) as f:
         json.dump({"video_id": row["id"], "title": row["title"],
                    "duration": row["duration"], "utterances": utts}, f)
-    with open(os.path.join(d, "transcript.txt"), "w") as f:
+    with durable.open_atomic(os.path.join(d, "transcript.txt")) as f:
         f.write(f"{row['title']}\n"
                 f"https://www.youtube.com/watch?v={row['id']}\n"
                 f"{len(utts)} utterances | "
@@ -331,7 +332,7 @@ def write_outputs(d, row, utts, gap_seconds):
                 + "=" * 78 + "\n\n")
         for u in utts:
             f.write(f"[{hhmmss(u['start'])}] {u['speaker']}:\n{u['text']}\n\n")
-    with open(os.path.join(d, "transcript.srt"), "w") as f:
+    with durable.open_atomic(os.path.join(d, "transcript.srt")) as f:
         for i, u in enumerate(utts, 1):
             f.write(f"{i}\n{srt_ts(u['start'])} --> {srt_ts(u['end'])}\n"
                     f"{u['speaker']}: {u['text']}\n\n")

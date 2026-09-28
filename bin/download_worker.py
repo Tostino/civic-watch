@@ -11,6 +11,7 @@ import sys
 import time
 
 import db
+import durable
 
 YTDLP = "/home/user/.local/bin/yt-dlp"
 
@@ -22,28 +23,41 @@ def run(cmd, timeout):
 def download(video_id, outdir):
     audio = os.path.join(outdir, "audio.flac")
     if not os.path.exists(audio):
-        r = run([YTDLP, "--js-runtimes", "node",
-                 "-f", "bestaudio/best", "-x", "--audio-format", "flac",
-                 "--postprocessor-args", "-ar 16000 -ac 1",
-                 "--no-progress", "-o", os.path.join(outdir, "audio.%(ext)s"),
-                 f"https://www.youtube.com/watch?v={video_id}"], 3600)
-        if r.returncode != 0 or not os.path.exists(audio):
+        # yt-dlp writes under dl.* and only a finished file is renamed to
+        # audio.flac, so anything still called dl.* is a dead attempt - and
+        # left in place, yt-dlp would take a partial dl.flac as already done.
+        tmp = os.path.join(outdir, "dl.flac")
+        cmd = [YTDLP, "--js-runtimes", "node",
+               "-f", "bestaudio/best", "-x", "--audio-format", "flac",
+               "--postprocessor-args", "-ar 16000 -ac 1",
+               "--no-progress", "-o", os.path.join(outdir, "dl.%(ext)s"),
+               f"https://www.youtube.com/watch?v={video_id}"]
+
+        def attempt():
+            for f in os.listdir(outdir):
+                if f.startswith("dl."):
+                    os.remove(os.path.join(outdir, f))
+            return run(cmd, 3600)
+
+        r = attempt()
+        if r.returncode != 0 or not os.path.exists(tmp):
             time.sleep(20)          # extraction failures usually clear at once
-            r = run([YTDLP, "--js-runtimes", "node",
-                     "-f", "bestaudio/best", "-x", "--audio-format", "flac",
-                     "--postprocessor-args", "-ar 16000 -ac 1",
-                     "--no-progress", "-o", os.path.join(outdir, "audio.%(ext)s"),
-                     f"https://www.youtube.com/watch?v={video_id}"], 3600)
-        if r.returncode != 0 or not os.path.exists(audio):
+            r = attempt()
+        if r.returncode != 0 or not os.path.exists(tmp):
             raise RuntimeError(f"yt-dlp failed: {r.stderr[-400:]}")
+        durable.replace(tmp, audio)
 
     silences = os.path.join(outdir, "silences.txt")
     if not os.path.exists(silences):
         r = run(["ffmpeg", "-i", audio, "-af",
                  "silencedetect=noise=-32dB:d=0.6", "-f", "null", "-"], 3600)
+        # Not saved on failure: an empty file reads as a recording with no
+        # pauses in it, and ASR would window it blind.
+        if r.returncode != 0:
+            raise RuntimeError(f"silencedetect failed: {r.stderr[-400:]}")
         pts = [ln.split()[-1] for ln in r.stderr.splitlines()
                if "silence_start" in ln]
-        with open(silences, "w") as f:
+        with durable.open_atomic(silences) as f:
             f.write("\n".join(pts) + ("\n" if pts else ""))
     return audio
 

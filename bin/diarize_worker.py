@@ -12,6 +12,7 @@ import time
 import torch
 
 import db
+import durable
 
 
 class MissingInput(Exception):
@@ -49,7 +50,7 @@ def diarize(pipe, audio_path, out_path, emb_path):
         ann = getattr(result, "speaker_diarization", result)
     turns = [{"start": round(t.start, 3), "end": round(t.end, 3), "speaker": s}
              for t, _, s in ann.itertracks(yield_label=True)]
-    with open(out_path, "w") as f:
+    with durable.open_atomic(out_path) as f:
         json.dump({"turns": turns}, f)
 
     # One centroid embedding per speaker, ordered by speaker_diarization
@@ -61,8 +62,9 @@ def diarize(pipe, audio_path, out_path, emb_path):
                      None)
     if emb is not None and labels is not None:
         import numpy as np
-        np.savez_compressed(emb_path, labels=np.array(labels(), dtype=object),
-                            embeddings=emb)
+        with durable.open_atomic(emb_path, "wb") as f:
+            np.savez_compressed(f, labels=np.array(labels(), dtype=object),
+                                embeddings=emb)
     return turns
 
 
