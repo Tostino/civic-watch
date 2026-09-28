@@ -97,9 +97,9 @@ def run(ids=None):
                 status["applied"] += redact.apply(con, batch)
             else:
                 # Nothing new to apply here - this recording is in the list
-                # because its index fell behind. Re-index and move on.
-                import index_passages
-                index_passages.rebuild_video(con, video_id, verbose=False)
+                # because its index fell behind. Re-index and move on, through
+                # the same path an apply takes, so its claims catch up too.
+                redact.reindex(con, video_id)
                 status["repaired"] = status.get("repaired", 0) + 1
         except Exception as e:
             # One bad recording must not strand the other 369. The proposals

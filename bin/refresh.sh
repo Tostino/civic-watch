@@ -25,6 +25,9 @@ for want in "$@"; do
     # voice measured not to be that person, and index bakes the resolved name
     # into every passage.
     affinity)  stage affinity;   $PY bin/affinity.py ;;
+    # claims AFTER affinity, which the resolver reads, and BEFORE index,
+    # which bakes the resolved name into every passage.
+    claims)    stage speaker_claims; $PY bin/speaker_claims.py --backfill --extract --link --resolve ;;
     segment)   stage segment;   $PY bin/segment.py --write --jobs 12 ;;
     land)      stage land_agenda; $PY bin/land_agenda.py ;;
     minutes)   stage parse_minutes; $PY bin/parse_minutes.py --write ;;

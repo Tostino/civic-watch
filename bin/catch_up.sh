@@ -13,6 +13,12 @@ $PY bin/speaker_id.py --write
 echo; echo "=== name_speakers ==="; date "+    started %H:%M:%S"
 $PY bin/name_speakers.py --write --limit 150
 
+# Before anything reads a name. Turns the evidence speaker_id and
+# name_speakers just wrote into the resolved speaker that redact's context,
+# every page and the index all read. rebuild.sh always had it; this did not.
+echo; echo "=== speaker_claims ==="; date "+    started %H:%M:%S"
+$PY bin/speaker_claims.py --backfill --extract --link --resolve
+
 # A home address said out loud is published the moment the fold finishes.
 # redact.py was in no chain at all, so 34 residences shipped in the clear on
 # 25 August. It PROPOSES only - a person accepts, which is redact.py's rule.

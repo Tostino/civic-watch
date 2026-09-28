@@ -20,6 +20,7 @@ sys.path.insert(0, os.path.join(ROOT, "bin"))
 import ask as llm                                            # noqa: E402
 import db                                                    # noqa: E402
 import index_passages                                        # noqa: E402
+import speaker_claims                                        # noqa: E402
 
 MARKER = "[address removed]"
 DEVICE = db.embed_device()
@@ -549,14 +550,24 @@ def _settle(con, rows, device, verb):
     con.commit()
     videos = sorted({v for v, _ in pairs})
     for v in videos:
-        # rebuild_video, not refresh_video: removing an address shortens the
-        # line, so a passage can fall under the indexing floor and cease to
-        # exist. refresh_video asserts the boundaries have NOT moved and
-        # refuses when they have - correct for a name correction, fatal here.
-        index_passages.rebuild_video(con, v, device=device, verbose=False)
-        con.commit()
+        reindex(con, v, device)
     print(f"{verb} {len(rows)}; re-indexed {len(videos)} recording(s)")
     return len(rows)
+
+
+def reindex(con, video_id, device=DEVICE):
+    """Bring one recording's speaker claims and index up to its published text.
+
+    Claims first, in the same transaction as the index: a self-introduction
+    claim quotes the line a redaction just changed, and would otherwise go on
+    holding the address; the index then bakes the resolved name it produces."""
+    speaker_claims.refresh_video(con, video_id, commit=False)
+    # rebuild_video, not refresh_video: removing an address shortens the line,
+    # so a passage can fall under the indexing floor and cease to exist.
+    # refresh_video asserts the boundaries have NOT moved and refuses when they
+    # have - correct for a name correction, fatal here.
+    index_passages.rebuild_video(con, video_id, device=device, verbose=False)
+    con.commit()
 
 
 def apply(con, ids, device=DEVICE):

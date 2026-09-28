@@ -181,7 +181,7 @@ over an SSH tunnel.
 ```bash
 ./emb-venv/bin/python bin/civicclerk.py --events --text
 ./emb-venv/bin/python bin/catalog.py && bash bin/run.sh
-bash bin/refresh.sh roster speakers names chair affinity segment land index eval
+bash bin/refresh.sh roster speakers names chair affinity claims segment land index eval
 ./emb-venv/bin/python bin/audit.py
 ```
 
