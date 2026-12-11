@@ -88,9 +88,12 @@ def stats(con):
 
 # Archive-wide aggregates, held for a while. Two endpoints scan most of the
 # archive to answer a question about all of it, both on the critical path of a
-# page opening: `facets` walks all 298,737 utterances through the resolution
-# chain at 3.0s, which was the whole of /search's three-second load, and
-# `issues` runs eighteen regexes and eighteen tsqueries at ~330ms on browse.
+# page opening: `facets` walks every utterance through the resolution chain -
+# 3.0s when this was written, 7.5s cold on production by 2026-08-19 - which is
+# the whole of /search's load, and `issues` runs eighteen regexes and eighteen
+# tsqueries at ~330ms on browse. `stats` is the third: 2.8s on every call, and
+# public, so an uncached copy was one request away from a cheap way to load
+# the database.
 class Held:
     """One derived value, rebuilt at most once every `ttl` seconds.
 
@@ -119,6 +122,7 @@ class Held:
 # called as a function on the one that did.
 FACETS_CACHE = Held(600, archive.facets)
 ISSUES_CACHE = Held(600, archive.issues)
+STATS_CACHE = Held(600, stats)
 
 # Transcripts are the one big payload here: a six-hour afternoon session is
 # 2,252 utterances and 665 KB of JSON, which gzips to 150 KB. The archive is
@@ -365,7 +369,7 @@ def api_answer(request, con):
 
 @reads
 def api_stats(request, con):
-    return _json(request, stats(con))
+    return _json(request, STATS_CACHE.get(con))
 
 @reads
 def api_item(request, con):
