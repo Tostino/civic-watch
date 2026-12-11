@@ -2,7 +2,7 @@
 
 import { useQuery } from "@tanstack/react-query";
 import { useVirtualizer } from "@tanstack/react-virtual";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { ProvenanceMark } from "@/components/ProvenanceMark";
 import { SpeakerChip, voiceTags } from "@/components/SpeakerChip";
@@ -269,6 +269,69 @@ export function TranscriptView({
     onReading(null);
   }, [onReading, rows]);
 
+  /* ------------------------------------------------------------- find
+   * The pane is virtualised, so the browser's own find sees the 17 rows on
+   * screen and none of the other 2,000. This is that find, over every line. */
+  const findRef = useRef<HTMLInputElement | null>(null);
+  const [query, setQuery] = useState("");
+  const [hit, setHit] = useState(0);
+  const needle = fold(query.trim());
+  const found = useMemo(() => {
+    if (!lines || needle.length < 2) return [] as number[];
+    const out: number[] = [];
+    for (let pos = 0; pos < lines.length; pos++) if (fold(lines[pos].text).includes(needle)) out.push(pos);
+    return out;
+  }, [lines, needle]);
+  const hitIdx = found.length && lines ? lines[found[Math.min(hit, found.length - 1)]].idx : -1;
+
+  /* A new search starts where the reader is, not at the top of a four-hour
+   * meeting: the first match at or below the top of the pane. */
+  useEffect(() => {
+    if (!found.length) return;
+    const top = virtualRef.current.getVirtualItems()[0];
+    const r = top ? rows[top.index] : null;
+    const from = r?.kind === "turn" ? r.from : 0;
+    const at = found.findIndex((pos) => pos >= from);
+    setHit(at < 0 ? 0 : at);
+    // Deliberately only on a new result set: moving between hits is `hit`.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [found]);
+
+  useEffect(() => {
+    if (!found.length || !lines) return;
+    const pos = found[Math.min(hit, found.length - 1)];
+    const row = rows.findIndex((r) => r.kind === "turn" && r.to >= pos);
+    /* Searching is reading somewhere else: following would drag the pane back
+     * to the playhead four times a second. */
+    handled.current++;
+    setFollowing(false);
+    return goTo(row < 0 ? rows.length - 1 : row, lines[pos].idx, true);
+  }, [hit, found, lines, rows, goTo]);
+
+  const step = useCallback(
+    (by: number) => {
+      if (!found.length) return;
+      setHit((h) => (h + by + found.length) % found.length);
+    },
+    [found.length],
+  );
+
+  /* Ctrl/Cmd+F opens this one, since the browser's cannot see the pane. A
+   * second press while already in the box is let through, so the page's own
+   * find is still one keystroke away. */
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (!(e.ctrlKey || e.metaKey) || e.altKey || e.key.toLowerCase() !== "f") return;
+      const box = findRef.current;
+      if (!box || !box.offsetParent || document.activeElement === box) return;
+      e.preventDefault();
+      box.focus();
+      box.select();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
+
   const onManualScroll = useCallback(() => {
     handled.current++;
     setFollowing(false);
@@ -318,6 +381,57 @@ export function TranscriptView({
           Follow the recording
         </button>
       ) : null}
+
+      <div className={s.find} role="search">
+        <input
+          ref={findRef}
+          type="search"
+          className={s.findBox}
+          placeholder="Find in this transcript"
+          aria-label="Find in this transcript"
+          value={query}
+          onChange={(e) => setQuery(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === "Enter" || (e.key === "ArrowDown" && found.length)) {
+              e.preventDefault();
+              step(e.shiftKey ? -1 : 1);
+            } else if (e.key === "ArrowUp" && found.length) {
+              e.preventDefault();
+              step(-1);
+            } else if (e.key === "Escape") {
+              setQuery("");
+              e.currentTarget.blur();
+            }
+          }}
+        />
+        <span className={s.findCount} aria-live="polite">
+          {needle.length < 2
+            ? ""
+            : found.length
+              ? `${Math.min(hit, found.length - 1) + 1} of ${found.length.toLocaleString()}`
+              : "No matches"}
+        </span>
+        <button
+          type="button"
+          className={s.findStep}
+          onClick={() => step(-1)}
+          disabled={!found.length}
+          aria-label="Previous match"
+          title="Previous match (Shift+Enter)"
+        >
+          ↑
+        </button>
+        <button
+          type="button"
+          className={s.findStep}
+          onClick={() => step(1)}
+          disabled={!found.length}
+          aria-label="Next match"
+          title="Next match (Enter)"
+        >
+          ↓
+        </button>
+      </div>
 
       <div
         className={s.scroll}
@@ -372,6 +486,8 @@ export function TranscriptView({
                     offices={data.offices}
                     activeIdx={activeIdx}
                     focus={focus}
+                    needle={found.length ? needle : ""}
+                    hitIdx={hitIdx}
                     onSeek={onSeek}
                     onSeekStart={() => setFollowing(true)}
                     onDispute={dispute ? () => dispute(row.lines) : undefined}
@@ -439,6 +555,8 @@ function Turn({
   offices,
   activeIdx,
   focus,
+  needle,
+  hitIdx,
   onSeek,
   onSeekStart,
   onDispute,
@@ -448,6 +566,10 @@ function Turn({
   offices: Record<string, { office: "chair" | "vice_chair" | "second_vice_chair" | null; district: number | null; full_name: string | null }>;
   activeIdx: number;
   focus: [number, number] | null;
+  /** The folded find text, or "" when nothing is being looked for. */
+  needle: string;
+  /** The line the find is on. */
+  hitIdx: number;
   onSeek: (seconds: number) => void;
   onSeekStart: () => void;
   onDispute?: () => void;
@@ -479,7 +601,7 @@ function Turn({
             <p
               key={l.idx}
               data-line={l.idx}
-              className={`${s.line} ${on ? s.lineActive : ""} ${marked ? s.lineMarked : ""}`}
+              className={`${s.line} ${on ? s.lineActive : ""} ${marked ? s.lineMarked : ""} ${l.idx === hitIdx ? s.lineFound : ""}`}
             >
               <button
                 type="button"
@@ -492,13 +614,39 @@ function Turn({
               >
                 {clock(l.start)}
               </button>
-              <span className={s.text}>{l.text}</span>
+              <span className={s.text}>{needle ? found(l.text, needle) : l.text}</span>
             </p>
           );
         })}
       </div>
     </div>
   );
+}
+
+/** Case-blind, with curly quotes made straight, and the same length as what
+ *  went in, so a match's position in the folded text is its position in the
+ *  original. */
+function fold(text: string): string {
+  return text.toLowerCase().replace(/[\u2018\u2019]/g, "'").replace(/[\u201c\u201d]/g, '"');
+}
+
+/** The line's words with every occurrence of `needle` marked. */
+function found(text: string, needle: string) {
+  const hay = fold(text);
+  const out: ReactNode[] = [];
+  let at = 0;
+  for (let i = hay.indexOf(needle); i >= 0; i = hay.indexOf(needle, i + needle.length)) {
+    if (i > at) out.push(text.slice(at, i));
+    out.push(
+      <mark key={i} className={s.mark}>
+        {text.slice(i, i + needle.length)}
+      </mark>,
+    );
+    at = i + needle.length;
+  }
+  if (!out.length) return text;
+  if (at < text.length) out.push(text.slice(at));
+  return out;
 }
 
 type Row =

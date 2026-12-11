@@ -15,6 +15,75 @@
    * query gets that wrong in both directions - a 1440px window with a lane open
    * has less room here than a 1100px one without. */
   container-type: inline-size;
+  --find-h: 2.25rem;
+}
+
+/* Find in this transcript. It holds a row because it is used: the pane is
+ * virtualised, and the browser's own find cannot see past what is on screen. */
+.find {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-1);
+  height: var(--find-h);
+  padding: 0 var(--sp-2);
+  border-bottom: 1px solid var(--rule);
+  flex: none;
+}
+
+.findBox {
+  flex: 1;
+  min-width: 0;
+  height: 1.75rem;
+  padding: 0 var(--sp-2);
+  border: 1px solid var(--rule);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  color: var(--ink);
+  font-size: var(--text-sm);
+}
+
+.findBox:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -1px;
+}
+
+.findCount {
+  flex: none;
+  min-width: 5.5em;
+  text-align: end;
+  font-size: var(--text-xs);
+  color: var(--ink-3);
+  font-variant-numeric: tabular-nums;
+}
+
+.findStep {
+  flex: none;
+  width: 1.75rem;
+  height: 1.75rem;
+  border-radius: var(--radius-sm);
+  color: var(--ink-2);
+}
+
+.findStep:hover:not(:disabled) {
+  background: var(--surface-2);
+  color: var(--accent);
+}
+
+.findStep:disabled {
+  opacity: 0.4;
+}
+
+/* Every match is tinted; the one the find is on is outlined as well. */
+.mark {
+  background: var(--accent-soft);
+  color: inherit;
+  border-radius: 2px;
+  padding: 0 0.05em;
+}
+
+.lineFound .mark {
+  background: var(--wait-soft);
+  box-shadow: 0 0 0 1px var(--wait);
 }
 
 /*
@@ -38,7 +107,8 @@
  * it lands ON a line of transcript. */
 .resume {
   position: absolute;
-  top: var(--sp-2);
+  /* Below the find bar, which holds the top of this section. */
+  top: calc(var(--find-h) + var(--sp-2));
   /* Clear of the scrollbar the pane may be showing. */
   inset-inline-end: var(--sp-4);
   z-index: 2;
