@@ -28,6 +28,8 @@
   padding: 0 var(--sp-2);
   border-bottom: 1px solid var(--rule);
   flex: none;
+  /* Clear of the sticky header when it is scrolled back into view. */
+  scroll-margin-top: var(--header);
 }
 
 .findBox {
@@ -81,8 +83,10 @@
   padding: 0 0.05em;
 }
 
-.lineFound .mark {
-  background: var(--wait-soft);
+/* Mixed rather than --wait-soft: the soft tint vanished on the playhead's
+ * line, which is tinted nearly the same. */
+.markOn {
+  background: color-mix(in srgb, var(--wait) 30%, transparent);
   box-shadow: 0 0 0 1px var(--wait);
 }
 
@@ -406,7 +410,7 @@
      * spends pulling the first line up behind the header. See the matching
      * note in MeetingView.module.css at the same breakpoint.
      */
-    height: calc(100dvh - var(--header) - var(--dock-h, 0px) - var(--sp-4));
+    height: calc(100dvh - var(--header) - var(--find-h) - var(--dock-h, 0px) - var(--sp-4));
     /*
      * THE FLOOR MAY NOT BE TALLER THAN THE ROOM. A flat `20rem` here was
      * fine in portrait, where the window is always taller than that, and
@@ -419,6 +423,7 @@
      * the dock is open and the window is small, and it can no longer push
      * the top of the panel out of sight to do it.
      */
-    min-height: min(20rem, calc(100dvh - var(--header) - var(--sp-4)));
+    /* Both less the find bar, which is in the same band and above this. */
+    min-height: min(20rem, calc(100dvh - var(--header) - var(--find-h) - var(--sp-4)));
   }
 }

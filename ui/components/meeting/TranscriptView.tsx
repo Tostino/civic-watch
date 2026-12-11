@@ -161,10 +161,13 @@ export function TranscriptView({
   }, []);
 
   /**
-   * Go to utterance `idx`, which is in row `row`. Returns a cancel.
+   * Go to utterance `idx`, which is in row `row`. Returns a cancel. `inner`
+   * narrows the aim to something inside the line: one utterance can run to
+   * 400px, and a find that centres the line can leave the word it found out
+   * of the pane.
   */
   const goTo = useCallback(
-    (row: number, idx: number, centre: boolean) => {
+    (row: number, idx: number, centre: boolean, inner = "") => {
       const box = scrollRef.current;
       if (!box || row < 0) return;
       if (idx < 0) {
@@ -183,7 +186,7 @@ export function TranscriptView({
       const hand = handled.current;
       const run = () => {
         if (handled.current !== hand) return;
-        const line = box.querySelector<HTMLElement>(`[data-line="${idx}"]`);
+        const line = box.querySelector<HTMLElement>(`[data-line="${idx}"] ${inner}`.trim());
         if (!line) {
           /* Not rendered, so it has no box and the virtualizer is the only one
            * who knows where its row begins. It gets us there; the frames after
@@ -276,13 +279,20 @@ export function TranscriptView({
   const [query, setQuery] = useState("");
   const [hit, setHit] = useState(0);
   const needle = fold(query.trim());
+  /** Every occurrence, as [array position, character offset]: "3 of 9" counts
+   *  words found, the way the browser's own find does, not lines. */
   const found = useMemo(() => {
-    if (!lines || needle.length < 2) return [] as number[];
-    const out: number[] = [];
-    for (let pos = 0; pos < lines.length; pos++) if (fold(lines[pos].text).includes(needle)) out.push(pos);
+    const out: [number, number][] = [];
+    if (!lines || needle.length < 2) return out;
+    for (let pos = 0; pos < lines.length; pos++) {
+      const hay = fold(lines[pos].text);
+      for (let i = hay.indexOf(needle); i >= 0; i = hay.indexOf(needle, i + needle.length)) out.push([pos, i]);
+    }
     return out;
   }, [lines, needle]);
-  const hitIdx = found.length && lines ? lines[found[Math.min(hit, found.length - 1)]].idx : -1;
+  const current = found.length ? found[Math.min(hit, found.length - 1)] : null;
+  const hitIdx = current && lines ? lines[current[0]].idx : -1;
+  const hitAt = current ? current[1] : -1;
 
   /* A new search starts where the reader is, not at the top of a four-hour
    * meeting: the first match at or below the top of the pane. */
@@ -291,7 +301,7 @@ export function TranscriptView({
     const top = virtualRef.current.getVirtualItems()[0];
     const r = top ? rows[top.index] : null;
     const from = r?.kind === "turn" ? r.from : 0;
-    const at = found.findIndex((pos) => pos >= from);
+    const at = found.findIndex(([pos]) => pos >= from);
     setHit(at < 0 ? 0 : at);
     // Deliberately only on a new result set: moving between hits is `hit`.
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -299,13 +309,20 @@ export function TranscriptView({
 
   useEffect(() => {
     if (!found.length || !lines) return;
-    const pos = found[Math.min(hit, found.length - 1)];
+    const [pos] = found[Math.min(hit, found.length - 1)];
     const row = rows.findIndex((r) => r.kind === "turn" && r.to >= pos);
     /* Searching is reading somewhere else: following would drag the pane back
      * to the playhead four times a second. */
     handled.current++;
     setFollowing(false);
-    return goTo(row < 0 ? rows.length - 1 : row, lines[pos].idx, true);
+    /* On a phone the page is the scroller, and scrolled to its end it puts
+     * this bar behind the sticky header: the reader would be stepping through
+     * matches with no count and no box. Brought back first, so the aim below
+     * measures the pane where it will be - and "instant" said outright,
+     * because the page sets smooth scrolling on html and a smooth scroll was
+     * still travelling when the aim measured. */
+    findRef.current?.parentElement?.scrollIntoView({ block: "nearest", behavior: "instant" });
+    return goTo(row < 0 ? rows.length - 1 : row, lines[pos].idx, true, "[data-hit]");
   }, [hit, found, lines, rows, goTo]);
 
   const step = useCallback(
@@ -488,6 +505,7 @@ export function TranscriptView({
                     focus={focus}
                     needle={found.length ? needle : ""}
                     hitIdx={hitIdx}
+                    hitAt={hitAt}
                     onSeek={onSeek}
                     onSeekStart={() => setFollowing(true)}
                     onDispute={dispute ? () => dispute(row.lines) : undefined}
@@ -557,6 +575,7 @@ function Turn({
   focus,
   needle,
   hitIdx,
+  hitAt,
   onSeek,
   onSeekStart,
   onDispute,
@@ -568,8 +587,9 @@ function Turn({
   focus: [number, number] | null;
   /** The folded find text, or "" when nothing is being looked for. */
   needle: string;
-  /** The line the find is on. */
+  /** The line the find is on, and where in it. */
   hitIdx: number;
+  hitAt: number;
   onSeek: (seconds: number) => void;
   onSeekStart: () => void;
   onDispute?: () => void;
@@ -601,7 +621,7 @@ function Turn({
             <p
               key={l.idx}
               data-line={l.idx}
-              className={`${s.line} ${on ? s.lineActive : ""} ${marked ? s.lineMarked : ""} ${l.idx === hitIdx ? s.lineFound : ""}`}
+              className={`${s.line} ${on ? s.lineActive : ""} ${marked ? s.lineMarked : ""}`}
             >
               <button
                 type="button"
@@ -614,7 +634,7 @@ function Turn({
               >
                 {clock(l.start)}
               </button>
-              <span className={s.text}>{needle ? found(l.text, needle) : l.text}</span>
+              <span className={s.text}>{needle ? withMarks(l.text, needle, l.idx === hitIdx ? hitAt : -1) : l.text}</span>
             </p>
           );
         })}
@@ -630,15 +650,16 @@ function fold(text: string): string {
   return text.toLowerCase().replace(/[\u2018\u2019]/g, "'").replace(/[\u201c\u201d]/g, '"');
 }
 
-/** The line's words with every occurrence of `needle` marked. */
-function found(text: string, needle: string) {
+/** The line's words with every occurrence of `needle` marked, and the one at
+ *  offset `on` marked as the one the find is on. */
+function withMarks(text: string, needle: string, on: number) {
   const hay = fold(text);
   const out: ReactNode[] = [];
   let at = 0;
   for (let i = hay.indexOf(needle); i >= 0; i = hay.indexOf(needle, i + needle.length)) {
     if (i > at) out.push(text.slice(at, i));
     out.push(
-      <mark key={i} className={s.mark}>
+      <mark key={i} className={`${s.mark} ${i === on ? s.markOn : ""}`} data-hit={i === on ? "" : undefined}>
         {text.slice(i, i + needle.length)}
       </mark>,
     );
