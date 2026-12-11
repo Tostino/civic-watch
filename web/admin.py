@@ -958,6 +958,9 @@ def redaction_decide(con, body):
         raise AdminError("ids required")
     decision = (body.get("decision") or "").strip()
     if decision == "reject":
+        # Both halves of a seam pair, or the one left behind can be applied
+        # alone and cut half an address.
+        ids = redact.with_partners(con, ids, "proposed")
         with con.cursor() as cur:
             cur.execute("UPDATE redaction SET status = 'rejected'"
                         " WHERE id = ANY(%s) AND status = 'proposed'", (ids,))

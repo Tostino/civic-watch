@@ -56,8 +56,20 @@ SPOKEN_SQL = (rf"\m{NUMWORD}(\s+{NUMWORD}){{1,6}}\s+"
 # at, which is the whole job of this stage.
 SELF_SQL = (r"\m(my (home |business )?address is|i live at|i reside at"
             r"|residing at)\M")
+# SPOKEN_SQL in Python's dialect, for the seam pass, which has to find where a
+# match sits and not only whether there is one.
+SPOKEN = re.compile(rf"\b{NUMWORD}(\s+{NUMWORD}){{1,6}}\s+"
+                    rf"([A-Za-z0-9'.\-]+\s+){{0,3}}{SUFFIX}\b", re.I)
 
-SYS = """You read transcripts of Pasco County government meetings and decide
+# A SEAM PAIR is one address the schema has to hold as two rows, because a
+# span belongs to one utterance and this one was spoken across two (STATE.md
+# gotcha 103). Both halves carry this prefix and the WHOLE address on the
+# first line of their note: apply() reads it to pull in the other half, so
+# accepting one is accepting both, and to scrub saved answers of the whole
+# address, which neither half alone is LOCATING enough to match.
+SEAM_NOTE = "seam-whole: "
+
+SYS ="""You read transcripts of Pasco County government meetings and decide
 whether a street address in one line is the HOME ADDRESS OF A MEMBER OF THE
 PUBLIC, which must be removed, or something else, which must be kept.
 
@@ -389,6 +401,144 @@ def propose(con, limit=None, video=None, batch_size=8, write=False,
     return made
 
 
+# How much of each line the seam pass shows the model. adjudicate() cuts a
+# LINE at 1,200 characters, so the pair is trimmed to the end of one and the
+# start of the next: that is where the address is, and a seam it could not
+# see would be the same blindness this pass exists to end.
+SEAM_SIDE = 560
+
+
+def seam_candidates(con, video=None):
+    """Adjacent lines whose JOIN carries an address that neither line holds
+    whole. index_passages joins a passage's utterances with a space, so this
+    is exactly the text search ranks on and /ask quotes from."""
+    keep_out = protected(con)
+    sql = """
+        SELECT a.video_id, a.idx, a.text, b.text
+          FROM utterances a
+          JOIN utterances b ON b.video_id = a.video_id AND b.idx = a.idx + 1
+         WHERE ((a.text || ' ' || b.text) ~* %s
+                OR (a.text || ' ' || b.text) ~* %s)
+           AND NOT EXISTS (SELECT 1 FROM redaction r
+                            WHERE r.video_id = a.video_id
+                              AND r.idx IN (a.idx, b.idx)
+                              AND r.note LIKE %s)
+    """
+    args = [ADDRESS_SQL, SPOKEN_SQL, SEAM_NOTE + "%"]
+    if video:
+        sql += " AND a.video_id = %s"
+        args.append(video)
+    sql += " ORDER BY a.video_id, a.idx"
+    out = []
+    for r in con.execute(sql, tuple(args)).fetchall():
+        video_id, idx, a, b = r[0], r[1], r[2], r[3]
+        head, tail = a[-SEAM_SIDE:], b[:SEAM_SIDE]
+        text, cut = head + " " + tail, len(head)
+        crossing = [m.group(0) for pat in (ADDRESS, SPOKEN)
+                    for m in pat.finditer(text)
+                    if m.start() < cut and m.end() > cut + 1]
+        if not crossing or all(norm(c) in keep_out for c in crossing):
+            continue
+        out.append({"video_id": video_id, "idx": idx, "text": text,
+                    "cut": cut, "a": a, "b": b})
+    return out, keep_out
+
+
+def split_seam(c, span):
+    """Where the model's span sits in the joined window. Returns
+    [(idx, half), ...]: two halves when it crosses the seam, one line's span
+    when it turns out to lie inside a single line, [] when it is not there."""
+    text, cut = c["text"], c["cut"]
+    starts = [i for i in range(len(text)) if text.startswith(span, i)]
+    if not starts:
+        return []
+    across = [i for i in starts if i < cut and i + len(span) > cut + 1]
+    if across:
+        i = across[0]
+        head = text[i:cut].strip()
+        tail = text[cut + 1:i + len(span)].strip()
+        if head and tail and head in c["a"] and tail in c["b"]:
+            return [(c["idx"], head), (c["idx"] + 1, tail)]
+        return []
+    if span in c["a"]:
+        return [(c["idx"], span)]
+    if span in c["b"]:
+        return [(c["idx"] + 1, span)]
+    return []
+
+
+def propose_seams(con, video=None, write=False, model=None, jobs=8,
+                  batch_size=8):
+    """The seam pass: the pattern pass over adjacent PAIRS of lines, for the
+    address a speaker's pause put across an utterance boundary (gotcha 103).
+    Nothing per-line can see one, and the passage text puts it back together."""
+    import concurrent.futures as cf
+
+    cands, keep_out = seam_candidates(con, video=video)
+    print(f"{len(cands)} line pairs with an address across the seam"
+          f" · {jobs} calls at a time")
+    if not cands:
+        return 0
+    batches = [cands[i:i + batch_size]
+               for i in range(0, len(cands), batch_size)]
+    prepared = [(b, [context(con, c["video_id"], c["idx"]) for c in b])
+                for b in batches]
+    made = kept = unplaced = protected_n = 0
+    with cf.ThreadPoolExecutor(max_workers=jobs) as pool:
+        futures = {pool.submit(adjudicate, None, b, model, ctx): b
+                   for b, ctx in prepared}
+        for fut in cf.as_completed(futures):
+            batch = futures[fut]
+            try:
+                verdicts = fut.result()
+            except Exception as e:                            # noqa: BLE001
+                print(f"  a batch failed: {type(e).__name__}: {e}",
+                      file=sys.stderr)
+                continue
+            for n, c in enumerate(batch, 1):
+                span = verdicts.get(n)
+                if not span:
+                    kept += 1
+                    continue
+                if norm(span) in keep_out:
+                    protected_n += 1
+                    continue
+                parts = split_seam(c, span)
+                if not parts:
+                    unplaced += 1
+                    continue
+                if len(parts) == 2:
+                    (ia, ha), (ib, hb) = parts
+                    note = (f"{SEAM_NOTE}{span}\n"
+                            f"One half of an address spoken across lines "
+                            f"{ia} and {ib}, which the schema cannot hold "
+                            f"whole: \"{ha}\" ends one, \"{hb}\" opens the "
+                            f"next. Accepting either half applies both.")
+                    print(f"  {c['video_id']} #{ia}/{ib}  {span}")
+                    if write:
+                        if store(con, c["video_id"], ia, ha,
+                                 author="redact.py:seam", note=note):
+                            made += 1
+                        store(con, c["video_id"], ib, hb,
+                              author="redact.py:seam", note=note)
+                    else:
+                        made += 1
+                else:
+                    (i, sp), = parts
+                    print(f"  {c['video_id']} #{i}  {sp}  (one line)")
+                    if not write or store(con, c["video_id"], i, sp,
+                                          author="redact.py:seam"):
+                        made += 1
+            if write:
+                con.commit()
+    print(f"\nproposed {made}  ·  kept {kept}"
+          f"  ·  {unplaced} not found verbatim"
+          f"  ·  {protected_n} in the published record")
+    if not write:
+        print("(dry run - nothing written; pass --write)")
+    return made
+
+
 def propose_sections(con, limit=None, video=None, write=False, model=None,
                      jobs=8, passes=1):
     """The section pass. Model calls run in parallel; the database is only
@@ -494,6 +644,21 @@ def cross_check(con, write=False):
     return len(rows)
 
 
+def cut_span(text, span, seam=False):
+    """Every occurrence of `span`, except a seam half, which is cut only at
+    the edge of the line it was split at. Half an address is ordinary words
+    ("Mattis Road") and the rest of the line may be ABOUT that road: cutting
+    each one would take the matter under discussion out of the record."""
+    if seam:
+        body = text.rstrip()
+        if body.endswith(span):
+            return body[:-len(span)] + MARKER + text[len(body):]
+        body = text.lstrip()
+        if body.startswith(span):
+            return text[:len(text) - len(body)] + MARKER + body[len(span):]
+    return text.replace(span, MARKER)
+
+
 def republish(con, pairs):
     """Recompute the PUBLISHED text of each (video_id, idx) from the ASR."""
     for video_id, idx in sorted(set(pairs)):
@@ -504,9 +669,10 @@ def republish(con, pairs):
             continue
         text = raw[0]
         for r in con.execute(
-                "SELECT span FROM redaction WHERE video_id = %s AND idx = %s"
-                " AND status = 'applied' ORDER BY id", (video_id, idx)):
-            text = text.replace(r[0], MARKER)
+                "SELECT span, note FROM redaction WHERE video_id = %s"
+                " AND idx = %s AND status = 'applied' ORDER BY id",
+                (video_id, idx)):
+            text = cut_span(text, r[0], seam=bool(seam_whole(r[1])))
         con.execute(
             "UPDATE utterances SET text = %s WHERE video_id = %s AND idx = %s",
             (text, video_id, idx))
@@ -570,12 +736,33 @@ def reindex(con, video_id, device=DEVICE):
     con.commit()
 
 
+def with_partners(con, ids, status):
+    """`ids` plus the other half of any seam pair among them, in `status`.
+    Half an address is not a redaction: one half applied leaves the rest
+    readable, and one half reverted puts the whole thing back together."""
+    ids = list(ids)
+    more = con.execute("""
+        SELECT b.id FROM redaction a
+          JOIN redaction b ON b.video_id = a.video_id
+                          AND abs(b.idx - a.idx) = 1 AND b.note = a.note
+         WHERE a.id = ANY(%s) AND a.note LIKE %s AND b.status = %s
+    """, (ids, SEAM_NOTE + "%", status)).fetchall()
+    return sorted(set(ids) | {r[0] for r in more})
+
+
+def seam_whole(note):
+    """The whole address a seam half belongs to, or None."""
+    if note and note.startswith(SEAM_NOTE):
+        return note[len(SEAM_NOTE):].split("\n", 1)[0]
+    return None
+
+
 def apply(con, ids, device=DEVICE):
     """Mark these applied, then let republish() express it."""
     rows = con.execute("""
-        SELECT id, video_id, idx, span FROM redaction
+        SELECT id, video_id, idx, span, note FROM redaction
         WHERE id = ANY(%s) AND status = 'proposed' ORDER BY id
-    """, (list(ids),)).fetchall()
+    """, (with_partners(con, ids, "proposed"),)).fetchall()
     if not rows:
         print("nothing to apply")
         return 0
@@ -605,7 +792,11 @@ def apply(con, ids, device=DEVICE):
     # quoting it could not have been produced while it was redacted. A revert
     # does NOT restore a scrubbed answer, which is the one thing here that is
     # not recomputable; the reading survives, the address does not come back.
-    scrubbed = scrub_answers(con, {(r[1], r[3]) for r in kept})   # a known failure
+    # A seam half is too short to be LOCATING on its own, and an answer quotes
+    # the passage, where the halves are one address again: scrub that.
+    spans = {(r[1], r[3]) for r in kept}
+    spans |= {(r[1], seam_whole(r[4])) for r in kept if seam_whole(r[4])}
+    scrubbed = scrub_answers(con, spans)   # a known failure
     if scrubbed:
         print(f"  scrubbed the span from {scrubbed} saved answer(s)")
     return _settle(con, kept, device, "applied")
@@ -616,7 +807,7 @@ def revert(con, ids, device=DEVICE):
     rows = con.execute("""
         SELECT id, video_id, idx FROM redaction
         WHERE id = ANY(%s) AND status = 'applied' ORDER BY id
-    """, (list(ids),)).fetchall()
+    """, (with_partners(con, ids, "applied"),)).fetchall()
     if not rows:
         print("nothing to revert")
         return 0
@@ -645,6 +836,9 @@ def main():
                     help="the pattern pass, over the whole archive")
     ap.add_argument("--sections", action="store_true",
                     help="the section pass, over public hearings and comment")
+    ap.add_argument("--seams", action="store_true",
+                    help="the pattern pass over adjacent line PAIRS, for an "
+                         "address spoken across an utterance boundary")
     ap.add_argument("--cross-check", action="store_true",
                     help="lines one pass flags and the other does not")
     ap.add_argument("--jobs", type=int, default=8)
@@ -672,6 +866,10 @@ def main():
         propose_sections(con, limit=args.limit, video=args.video,
                          write=args.write, model=args.model, jobs=args.jobs,
                          passes=args.passes)
+        return 0
+    if args.seams:
+        propose_seams(con, video=args.video, write=args.write,
+                      model=args.model, jobs=args.jobs)
         return 0
     if args.cross_check:
         cross_check(con)

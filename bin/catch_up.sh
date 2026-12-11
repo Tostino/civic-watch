@@ -26,6 +26,11 @@ $PY bin/speaker_claims.py --backfill --extract --link --resolve
 echo; echo "=== redact --propose ==="; date "+    started %H:%M:%S"
 $PY bin/redact.py --propose --write
 
+# The same, across the seam between two lines: an address a pause split in
+# two is in neither line and whole again in the passage (STATE.md gotcha 103).
+echo; echo "=== redact --seams ==="; date "+    started %H:%M:%S"
+$PY bin/redact.py --seams --write
+
 echo; echo "=== segment (incremental) ==="; date "+    started %H:%M:%S"
 $PY bin/segment.py --write --jobs 12
 

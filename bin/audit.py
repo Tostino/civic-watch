@@ -918,7 +918,15 @@ def _(con):
 def _(con):
     q = """FROM redaction r JOIN utterances u
              ON u.video_id = r.video_id AND u.idx = r.idx
-           WHERE r.status = 'applied' AND position(r.span in u.text) > 0"""
+           WHERE r.status = 'applied' AND CASE
+             -- a seam half is ordinary words; what must be gone is the WHOLE
+             -- address, from the two lines it was spoken across
+             WHEN r.note LIKE 'seam-whole: %%' THEN position(
+                 split_part(substr(r.note, 13), E'\n', 1) in
+                 (SELECT string_agg(x.text, ' ' ORDER BY x.idx) FROM utterances x
+                   WHERE x.video_id = r.video_id
+                     AND x.idx BETWEEN r.idx - 1 AND r.idx + 1)) > 0
+             ELSE position(r.span in u.text) > 0 END"""
     return count(con, f"SELECT COUNT(*) {q}"), f"""
         SELECT r.id, r.video_id, r.idx, left(r.span, 40) AS span {q} LIMIT 5""", \
         "SELECT COUNT(*) FROM redaction WHERE status = 'applied'"
@@ -960,11 +968,21 @@ def _(con):
         # The end-to-end statement: put the span through the same full-text query search
         # uses and assert the LINE IT WAS CUT FROM no longer comes back. It catches a
         # stale `tsv`, which the two checks above cannot.
+    # A seam half is searched for as the whole address it belongs to, in the
+    # passage that joins its two lines: the half alone is ordinary words that
+    # the line may legitimately still say.
     q = """FROM redaction r
-           WHERE r.status = 'applied' AND EXISTS (
-             SELECT 1 FROM utterances u
-             WHERE u.video_id = r.video_id AND u.idx = r.idx
-               AND u.tsv @@ phraseto_tsquery('english', r.span))"""
+           WHERE r.status = 'applied' AND CASE
+             WHEN r.note LIKE 'seam-whole: %%' THEN EXISTS (
+               SELECT 1 FROM passages p
+                WHERE p.video_id = r.video_id
+                  AND r.idx BETWEEN p.start_idx AND p.end_idx
+                  AND position(split_part(substr(r.note, 13), E'\n', 1)
+                               in p.text) > 0)
+             ELSE EXISTS (
+               SELECT 1 FROM utterances u
+               WHERE u.video_id = r.video_id AND u.idx = r.idx
+                 AND u.tsv @@ phraseto_tsquery('english', r.span)) END"""
     return count(con, f"SELECT COUNT(*) {q}"), f"""
         SELECT r.id, r.video_id, left(r.span, 40) AS span {q} LIMIT 5""", \
         "SELECT COUNT(*) FROM redaction WHERE status = 'applied'"
@@ -1000,7 +1018,9 @@ CITED_RANGES = f"""SELECT DISTINCT a.id AS answer_id, a.question,
 def _(con):
     """OVER-redaction, which no other check here looks for."""
     q = """FROM redaction r
-           WHERE r.status = 'applied' AND length(btrim(r.span)) < 4"""
+           WHERE r.status = 'applied' AND length(btrim(r.span)) < 4
+             -- a seam half is short by construction; its pair is the address
+             AND coalesce(r.note, '') NOT LIKE 'seam-whole: %%'"""
     return count(con, f"SELECT COUNT(*) {q}"), f"""
         SELECT r.id, r.video_id, r.idx, r.span, r.author {q}
         ORDER BY r.id LIMIT 5""", \
