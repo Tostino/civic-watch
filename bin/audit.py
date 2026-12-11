@@ -37,6 +37,17 @@ def _(con):
           (SELECT 1 FROM agenda_items ai WHERE ai.id = p.agenda_item_id) LIMIT 5""", \
         "SELECT COUNT(*) FROM passages WHERE agenda_item_id IS NOT NULL"
 
+@check("videos.on_a_meeting",
+       "every transcribed recording is attached to a meeting, so a page shows it")
+def _(con):
+    # A transcribed recording with no meeting is searchable and on no page:
+    # 8 of them went live that way on 2026-12-11 with every other check green.
+    q = "FROM videos v WHERE v.transcribed AND v.meeting_id IS NULL"
+    return count(con, f"SELECT COUNT(*) {q}"), f"""
+        SELECT v.id, v.upload_date, v.kind, left(v.title, 50) AS title
+        {q} ORDER BY v.upload_date DESC LIMIT 5""", \
+        "SELECT COUNT(*) FROM videos WHERE transcribed"
+
 @check("spans.same_meeting",
        "a span's video and its agenda item belong to the SAME meeting")
 def _(con):

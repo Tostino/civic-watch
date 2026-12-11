@@ -7,7 +7,20 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 source bin/_env.sh
 
-echo "=== speaker_id ==="; date "+    started %H:%M:%S"
+# Attach each new recording to its meeting FIRST. Only land_agenda sets
+# videos.meeting_id, and it ran only in the portal sweep: a recording
+# catalogued after that sweep folded in fully - transcribed, named, indexed -
+# and was on no meeting page at all (8 of them, 2026-12-11). The roster then
+# follows, because speaker_id draws its per-meeting candidates from it, and a
+# recording with no meeting has no candidates.
+echo "=== land meetings ==="; date "+    started %H:%M:%S"
+$PY bin/land_agenda.py --no-spans
+
+echo; echo "=== roster ==="; date "+    started %H:%M:%S"
+$PY bin/roster.py --write
+$PY bin/roster.py --write --body "Planning Commission"
+
+echo; echo "=== speaker_id ==="; date "+    started %H:%M:%S"
 $PY bin/speaker_id.py --write
 
 echo; echo "=== name_speakers ==="; date "+    started %H:%M:%S"
