@@ -2,12 +2,13 @@ import Link from "next/link";
 
 import { BodyPicker } from "@/components/browse/BodyPicker";
 import { Collection } from "@/components/browse/Collection";
-import { Entryways } from "@/components/browse/Entryways";
+import { DividedSection, MoreWays } from "@/components/browse/Entryways";
 import { Issues } from "@/components/browse/Issues";
 import { TimeAxis } from "@/components/browse/TimeAxis";
 import { SearchBox } from "@/components/search/SearchBox";
 import { ApiError, getBodies, getHighlights, getIssues, getMeetings, getOverview } from "@/lib/api";
 import { duration, isoWeekday, meetingDate } from "@/lib/format";
+import type { MeetingRow as MeetingRowData } from "@/lib/types";
 import s from "./browse.module.css";
 
 /*
@@ -19,6 +20,10 @@ type Props = {
     body?: string; year?: string; month?: string; axis?: string; open?: string;
   }>;
 };
+
+/** How many of the latest meetings the page opens on. Eight is what stands
+ *  beside the disagreements without either column scrolling the other off. */
+const LATEST = 8;
 
 const YEAR = /^\d{4}$/;
 const MONTH = /^\d{4}-\d{2}$/;
@@ -77,7 +82,7 @@ export default async function BrowsePage({ searchParams }: Props) {
     // rows in the raw table are events that have not happened - no agenda, no
     // minutes, no recording - and sorting by date puts every one of them above
     // the actual record. CivicClerk splits Past / Coming Up and is right to.
-    getMeetings({ body, year, month, when: "past", limit: filtered ? 400 : 12 }),
+    getMeetings({ body, year, month, when: "past", limit: filtered ? 400 : LATEST }),
   ]);
 
   // Bodies this archive actually holds something for. The county's portal
@@ -125,10 +130,55 @@ export default async function BrowsePage({ searchParams }: Props) {
     ? page.meetings[0]?.date.slice(0, 4)
     : undefined;
 
+  const listHead = (
+    <div className={filtered ? s.listHead : s.cardHead}>
+      <h2 className={s.listTitle}>
+        {month
+          ? meetingDate(`${month}-01`, "long").replace(/^\w+, /, "").replace(/ \d+,/, "")
+          : year
+            ? year
+            : "Latest meetings"}
+      </h2>
+      {filtered ? (
+        <p className={s.count}>
+          {page.total.toLocaleString()} {page.total === 1 ? "meeting" : "meetings"}
+          {body ? ` · ${body}` : ""}
+        </p>
+      ) : null}
+      {filtered ? (
+        <Link href={href({ year: undefined, month: undefined })} className={s.clear}>
+          Clear the date filter
+        </Link>
+      ) : latest ? (
+        // Eight rows is a sample, so it has to say where the rest are. The
+        // calendar below reaches any month; this reaches the year the sample
+        // came from.
+        <Link href={href({ year: latest })} className={s.clear}>
+          All of {latest} &rarr;
+        </Link>
+      ) : null}
+    </div>
+  );
+
   return (
     <div className={s.page}>
       <header className={s.hero}>
-        <h1 className={s.title}>The Pasco County meeting record</h1>
+        {/* The picker scopes the whole page, so it sits with the page's name
+            rather than inside one panel of it. */}
+        <div className={s.heroTop}>
+          <h1 className={s.title}>The Pasco County meeting record</h1>
+          <BodyPicker bodies={listed} body={body} />
+        </div>
+        {/* What this is, in one sentence, before anything asks to be read. The
+            full count of what is and is not here is the coverage panel
+            further down. */}
+        <p className={s.lede}>
+          {overview.meetings.toLocaleString()} meetings of{" "}
+          {body ? `the ${body}` : "the county's boards"}, {overview.first.slice(0, 4)} to{" "}
+          {overview.last.slice(0, 4)}: the agendas, the minutes, and{" "}
+          {Math.round(overview.seconds / 3600).toLocaleString()} hours of recordings you can
+          search by what was said.
+        </p>
         {/* Only where the header cannot carry one. Above 48rem the field is in
             the bar, on every page; below it the bar is a full nowrap row, so
             browse keeps its own rather than leaving a phone with nothing but a
@@ -140,119 +190,122 @@ export default async function BrowsePage({ searchParams }: Props) {
         </div>
       </header>
 
+      {filtered ? (
+        <>
+          <TimeAxis
+            months={overview.months}
+            year={year}
+            month={month}
+            body={body}
+            initialExpanded={axis === "all"}
+          />
+          {listHead}
+          {[...years.entries()].map(([y, rows]) => (
+            <section key={y} className={s.year}>
+              {/* Redundant when the filter already names the year. */}
+              {month ? null : <h3 className={s.yearHead}>{y}</h3>}
+              <ul className={s.list}>
+                {rows.map((m) => (
+                  <MeetingRow key={m.id} m={m} />
+                ))}
+              </ul>
+            </section>
+          ))}
+          {!page.meetings.length ? (
+            <p className={s.none}>
+              No meetings match that filter.{" "}
+              <Link href={href({ year: undefined, month: undefined })}>Show all dates</Link>.
+            </p>
+          ) : null}
+        </>
+      ) : (
+        <>
+          {/* THE FIRST SCREEN. What a reader arriving cold can use at once:
+              what just happened, and where it was argued over. This used to
+              open on five totals, three coverage bars and two charts, with the
+              latest meetings 2,000px down - the archive describing itself
+              before showing anything it holds. The description is still here,
+              below, for the reader who wants it. */}
+          <div className={s.now}>
+            <section className={s.latest} aria-label="Latest meetings">
+              {listHead}
+              <ul className={s.list}>
+                {page.meetings.map((m) => (
+                  <MeetingRow key={m.id} m={m} compact />
+                ))}
+              </ul>
+              {!page.meetings.length ? <p className={s.none}>No meetings yet.</p> : null}
+            </section>
+            {highlights ? (
+              <div className={s.side}>
+                <DividedSection d={highlights.divided} fill />
+              </div>
+            ) : null}
+          </div>
 
-      <Collection
-        o={overview}
-        body={body}
-        picker={<BodyPicker bodies={listed} body={body} />}
-      />
+          {/* What the county's business is about, then when it met: the two
+              ways into the whole archive rather than its newest edge. */}
+          {issues ? <Issues d={issues} initialOpen={open} /> : null}
 
-      <TimeAxis
-        months={overview.months}
-        year={year}
-        month={month}
-        body={body}
-        initialExpanded={axis === "all"}
-      />
+          <TimeAxis
+            months={overview.months}
+            year={year}
+            month={month}
+            body={body}
+            initialExpanded={axis === "all"}
+          />
 
-      {/* After the axis, because it is read against it: the axis says how much
-          the county met, this says what about. Before the entryways, because
-          those are the exceptions and this is the standing business. */}
-      {issues ? <Issues d={issues} initialOpen={open} /> : null}
+          {highlights ? <MoreWays h={highlights} /> : null}
 
-      {highlights ? <Entryways h={highlights} /> : null}
+          {/* Last, because it is about the archive rather than the county:
+              how much of each meeting there is to read. Each meeting carries
+              its own coverage, so nobody has to come here first. */}
+          <Collection o={overview} body={body} />
+        </>
+      )}
 
       {/* "Not yet held" is gone. It rendered four rows of the same
           Metropolitan Planning Organization meeting in January 2027 with no
           agenda, no minutes and no recording, because that is all a scheduled
-          meeting has - and the design notes predicted exactly
-          this: built before the agendas are fetched on a schedule it "would
-          render 37 rows of not posted yet, which is the honest state and is
-          not a door anyone walks through". `bin/forward.sh` is the missing
-          piece; the surface can come back when it has something to show. */}
-
-      <div className={s.listHead}>
-        <h2 className={s.listTitle}>
-          {month
-            ? meetingDate(`${month}-01`, "long").replace(/^\w+, /, "").replace(/ \d+,/, "")
-            : year
-              ? year
-              : "Most recent meetings"}
-        </h2>
-        <p className={s.count}>
-          {page.total.toLocaleString()} {page.total === 1 ? "meeting" : "meetings"}
-          {body ? ` · ${body}` : ""}
-          {page.total > page.meetings.length
-            ? ` · showing the most recent ${page.meetings.length}`
-            : ""}
-        </p>
-        {filtered ? (
-          <Link href={href({ year: undefined, month: undefined })} className={s.clear}>
-            Clear the date filter
-          </Link>
-        ) : latest ? (
-          // Twelve rows is a sample, so it has to say where the rest are. The
-          // axis above reaches any month; this reaches the year the sample
-          // came from, which is the step a reader scrolled to the bottom to
-          // take.
-          <Link href={href({ year: latest })} className={s.clear}>
-            All of {latest} &rarr;
-          </Link>
-        ) : null}
-      </div>
-
-      {[...years.entries()].map(([y, rows]) => (
-        <section key={y} className={s.year}>
-          {/* Redundant when the filter already names the year. */}
-          {month ? null : <h3 className={s.yearHead}>{y}</h3>}
-          <ul className={s.list}>
-            {rows.map((m) => (
-              <li key={m.id}>
-                <Link href={`/meeting/${m.id}`} className={s.row}>
-                  <span className={s.day}>
-                    <span className={s.dow}>{isoWeekday(m.date)}</span>
-                    <span className={s.dnum}>{Number(m.date.slice(8, 10))}</span>
-                    <span className={s.mon}>{meetingDate(m.date, "short").split(" ")[0]}</span>
-                  </span>
-
-                  <span className={s.main}>
-                    <span className={s.bodyName}>{m.body}</span>
-                    {/* what you will get, before you click. */}
-                    <span className={s.cover}>
-                      {m.items ? (
-                        <span>{m.items} items</span>
-                      ) : (
-                        <span className={s.missing}>no agenda</span>
-                      )}
-                      {m.decided ? (
-                        <span>{m.decided} decided</span>
-                      ) : (
-                        <span className={s.missing}>no minutes</span>
-                      )}
-                      {m.videos ? (
-                        <span className={s.has}>{duration(m.seconds)} recorded</span>
-                      ) : (
-                        <span className={s.missing}>no recording</span>
-                      )}
-                    </span>
-                  </span>
-
-                  <span aria-hidden className={s.go}>
-                    →
-                  </span>
-                </Link>
-              </li>
-            ))}
-          </ul>
-        </section>
-      ))}
-
-      {!page.meetings.length ? (
-        <p className={s.none}>
-          No meetings match that filter.{" "}
-          <Link href={href({ year: undefined, month: undefined })}>Show all dates</Link>.
-        </p>
-      ) : null}
+          meeting has. `bin/forward.sh` is the missing piece; the surface can
+          come back when it has something to show. */}
     </div>
+  );
+}
+
+/** One meeting, and what you will get before you click. `compact` is the
+ *  first-screen card, where eight of these stand beside the disagreements. */
+function MeetingRow({ m, compact }: { m: MeetingRowData; compact?: boolean }) {
+  return (
+    <li>
+      <Link href={`/meeting/${m.id}`} className={`${s.row} ${compact ? s.rowCompact : ""}`}>
+        <span className={s.day}>
+          <span className={s.dow}>{isoWeekday(m.date)}</span>
+          <span className={s.dnum}>{Number(m.date.slice(8, 10))}</span>
+          <span className={s.mon}>{meetingDate(m.date, "short").split(" ")[0]}</span>
+        </span>
+
+        <span className={s.main}>
+          <span className={s.bodyName}>{m.body}</span>
+          <span className={s.cover}>
+            {m.items ? <span>{m.items} items</span> : <span className={s.missing}>no agenda</span>}
+            {m.decided ? (
+              <span>{m.decided} decided</span>
+            ) : (
+              <span className={s.missing}>no minutes</span>
+            )}
+            {m.videos ? (
+              <span className={s.has}>{duration(m.seconds)} recorded</span>
+            ) : (
+              <span className={s.missing}>no recording</span>
+            )}
+          </span>
+        </span>
+
+        <span aria-hidden className={s.go}>
+          →
+        </span>
+      </Link>
+    </li>
   );
 }

@@ -375,3 +375,25 @@
     max-height: 17rem;
   }
 }
+
+/* On the front page's first screen this stands beside the latest meetings and
+ * is as tall as that list, not as tall as its own 26rem bound: two cards of
+ * different heights side by side read as two unrelated things. The lists
+ * still scroll under their headings; only the bound is the neighbour's. Same
+ * breakpoint as the grid it sits in (app/browse.module.css, `.now`). */
+@media (min-width: 64.0625rem) {
+  .fill {
+    height: 100%;
+  }
+
+  .fill .lanes {
+    flex: 1;
+    min-height: 0;
+    grid-auto-rows: minmax(0, 1fr);
+  }
+
+  .fill .lane {
+    max-height: none;
+    min-height: 0;
+  }
+}

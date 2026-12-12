@@ -17,6 +17,77 @@
   gap: var(--sp-2);
 }
 
+/* The page's name and the control that scopes it, on one line. */
+.heroTop {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: var(--sp-2) var(--sp-4);
+}
+
+/* The first screen: the latest meetings beside the disagreements. The
+ * narrower track is the list, which is one line of facts a row; the wider is
+ * the two lanes, which need the room to stand side by side. */
+.now {
+  display: grid;
+  grid-template-columns: minmax(0, 5fr) minmax(0, 8fr);
+  gap: var(--sp-4);
+}
+
+.latest {
+  display: flex;
+  flex-direction: column;
+  padding: var(--sp-4);
+  background: var(--surface);
+  border: 1px solid var(--rule);
+  border-radius: var(--radius);
+  min-width: 0;
+}
+
+.cardHead {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--sp-3);
+  padding-block-end: var(--sp-2);
+  border-block-end: 1px solid var(--rule);
+}
+
+.rowCompact {
+  gap: var(--sp-3);
+  padding: var(--sp-2) 0;
+}
+
+.rowCompact:hover {
+  background: var(--surface-2);
+}
+
+.latest li:last-child .rowCompact {
+  border-bottom: 0;
+  padding-bottom: 0;
+}
+
+/* The disagreements take the list's height rather than setting one: out of
+ * flow, so the row is as tall as the eight meetings and no taller. */
+.side {
+  position: relative;
+  min-width: 0;
+}
+
+@media (min-width: 64.0625rem) {
+  .side > * {
+    position: absolute;
+    inset: 0;
+  }
+}
+
+@media (max-width: 64rem) {
+  .now {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
 .title {
   font-family: var(--font-record);
   font-size: var(--text-xl);
@@ -243,5 +314,11 @@
 
   .title {
     font-size: var(--text-xl);
+  }
+
+  /* Four lines at the desktop size, which is a third of a phone before the
+   * first meeting. */
+  .lede {
+    font-size: var(--text-sm);
   }
 }

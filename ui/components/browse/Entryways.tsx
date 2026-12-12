@@ -16,7 +16,16 @@ export function Entryways({ h }: { h: Highlights }) {
   return (
     <>
       <DividedSection d={h.divided} />
+      <MoreWays h={h} />
+    </>
+  );
+}
 
+/** The two that are assembled from counts. Apart from the disagreements so
+ *  the page can open on those and keep these for a reader who scrolls. */
+export function MoreWays({ h }: { h: Highlights }) {
+  return (
+    <>
       <section className={s.wrap} aria-label="More ways in">
         <div className={s.card}>
           <header className={s.head}>
@@ -60,10 +69,10 @@ export function Entryways({ h }: { h: Highlights }) {
  * outcome to name at all. Reading only the minutes is how the August 2026
  * argument over licence-plate cameras came to be missing from this page.
  */
-function DividedSection({ d }: { d: Divided }) {
+export function DividedSection({ d, fill }: { d: Divided; /** Take the height it is given. */ fill?: boolean }) {
   const empty = !d.record.length && !d.room.length;
   return (
-    <section className={s.divided} aria-labelledby="divided-head">
+    <section className={`${s.divided} ${fill ? s.fill : ""}`} aria-labelledby="divided-head">
       <header className={s.dividedHead}>
         <h2 id="divided-head" className={s.dividedTitle}>
           Where the board disagreed
