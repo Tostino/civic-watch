@@ -190,7 +190,7 @@ def who(name=None, display=None, basis=None, human=False, contested=False):
 # believe. Rank 1 is a VOTE - the chair announcing a split tally, or a motion
 # that died - which is a fact about the meeting, not a reading of anyone's
 # tone. Rank 2 is a member saying plainly that they are against it.
-ROOM_TALLY = (r"\y(?:motion|vote|it)\s+(?:pass\w*|carri\w*|fail\w*|di\w*)\s+"
+ROOM_TALLY = (r"\y(?:motion|vote|item|it)\s+(?:pass\w*|carri\w*|fail\w*|di\w*)\s+"
               r"(?:by\s+)?(?:a\s+vote\s+of\s+)?"
               r"(?:two|three|four|five|[2-5])\s*(?:to|-|,)?\s*(?:one|two|1|2)\y")
 ROOM_FAIL = r"\ymotion\s+(?:fail\w*|die[sd])\y"
@@ -244,7 +244,7 @@ SELECT DISTINCT ON (sp.agenda_item_id)
   JOIN item_spans sp
     ON sp.video_id = said.video_id
    AND said.idx BETWEEN sp.start_idx AND sp.end_idx
- ORDER BY sp.agenda_item_id, kind, said.idx
+ ORDER BY sp.agenda_item_id, kind DESC, said.idx
 """
 
 ROOM_ARGS = {"gate": ROOM_GATE, "fail": ROOM_FAIL, "tally": ROOM_TALLY,
@@ -296,8 +296,77 @@ def _divided_room(con, limit, seen=()):
          LIMIT %s""", (list(hits), limit))]
     for r in rows:
         r.update(hits[r["id"]], source="transcript")
+        r["tally"] = _tally(r["quote"]) if r["kind"] == "vote" else None
         r["quote"] = _tighten(r["quote"], r["kind"])
     return rows
+
+# "Item passes 4-1" / "motion carries three two", as the chair said it. The
+# count is the news and the quote buries it behind "all in favor say aye", so
+# it is lifted out for the page to print as a fact about the vote.
+_NUM = {"one": 1, "two": 2, "three": 3, "four": 4, "five": 5}
+_TALLY = re.compile(
+    r"\b(pass\w*|carri\w*|fail\w*|die[sd])\s+(?:by\s+)?(?:a\s+vote\s+of\s+)?"
+    r"(two|three|four|five|[2-5])\s*(?:to|-|,)?\s*(one|two|1|2)\b", re.I)
+
+def _tally(text):
+    m = _TALLY.search(text or "")
+    if not m:
+        return None
+    n = lambda w: _NUM.get(w.lower()) or int(w)
+    return {"passed": m.group(1).lower()[:1] in "pc",
+            "ayes": n(m.group(2)), "nays": n(m.group(3))}
+
+# The sum a split vote was about. A vote on the front page that cannot say
+# what was being bought is half a headline, and the published title often
+# does not carry it ("...Funded by CDBG-DR Funds"). The figure named MOST in
+# the discussion is the one the item is about - a $585 million grant gets one
+# mention as background, the $9 million being asked for gets five - and the
+# sentence that first names it is quoted, never paraphrased.
+_SCALE = {"thousand": 1e3, "million": 1e6, "billion": 1e9}
+_WORDS = {w: i for i, w in enumerate(
+    "zero one two three four five six seven eight nine ten eleven twelve "
+    "thirteen fourteen fifteen sixteen seventeen eighteen nineteen twenty"
+    .split())}
+_MONEY = re.compile(
+    r"\$\s?(\d[\d,]*(?:\.\d+)?)\s*(thousand|million|billion)?"
+    r"|\b(" + "|".join(_WORDS) + r"|\d+(?:\.\d+)?)\s+"
+    r"(thousand|million|billion)\s+dollars?\b", re.I)
+
+def _money(con, item_id, want=240):
+    rows = con.execute("""
+        SELECT u.video_id, u.start, u.text
+          FROM item_spans sp JOIN utterances u
+            ON u.video_id = sp.video_id
+           AND u.idx BETWEEN sp.start_idx AND sp.end_idx
+         WHERE sp.agenda_item_id = %s
+         ORDER BY sp.video_id, u.idx""", (item_id,)).fetchall()
+    text, at = "", []
+    for r in rows:
+        at.append((len(text), r["video_id"], r["start"]))
+        text += r["text"].strip() + " "
+    found = []
+    for m in _MONEY.finditer(text):
+        digits, scale = (m.group(1), m.group(2)) if m.group(1) else (m.group(3), m.group(4))
+        d = digits.lower().replace(",", "")
+        value = (_WORDS[d] if d in _WORDS else float(d)) * _SCALE.get((scale or "").lower(), 1)
+        if value >= 1000:
+            found.append((value, m))
+    if not found:
+        return None
+    counts = {}
+    for v, _ in found:
+        counts[v] = counts.get(v, 0) + 1
+    top = max(counts.values())
+    value, m = next((v, m) for v, m in found if counts[v] == top)
+    start = text.rfind(". ", 0, m.start()) + 1
+    end = text.find(". ", m.end())
+    end = len(text) if end < 0 else end + 1
+    quote = text[start:end].strip()
+    if len(quote) > want:
+        quote = quote[:want].rstrip() + "…"
+    _, video_id, seconds = [a for a in at if a[0] <= m.start()][-1]
+    return {"amount": value, "mentions": top, "quote": quote,
+            "video_id": video_id, "seconds": seconds}
 
 # A transcript utterance is a ~40-second block of speech and reads as a wall.
 # The sentence that matched is the evidence; the rest is context the item page
@@ -322,12 +391,30 @@ def _tighten(text, kind, want=240):
     # start of what the member said.
     return ("…" + out) if start == 0 and out[:1].islower() else out
 
+LEAD = 2
+
 def highlights(con, limit=6, divided_limit=None):
     """- curated entry points, so arriving does not require a question."""
     record = _divided_record(con, divided_limit or limit)
-    divided = {"record": record,
-               "room": _divided_room(con, divided_limit or limit,
-                                     [r["id"] for r in record])}
+    want = divided_limit or limit
+    # LEAD more than asked for, so lifting the lead out leaves the lane full.
+    room = _divided_room(con, want + LEAD, [r["id"] for r in record])
+    # THE NEWEST SPLIT VOTES, AHEAD OF BOTH LANES. Minutes arrive weeks late,
+    # so for the latest meeting the recording is the only place a split vote
+    # exists - and on 8 December 2026 that was $9 million of hurricane money
+    # for sheriff's drones, sitting sixth in a scrolling list. A vote newer
+    # than anything the minutes hold leads the card until the minutes catch
+    # up, then it is in their lane and this is empty again.
+    newest = record[0]["date"] if record else ""
+    lead = [r for r in room if r["kind"] == "vote" and r["tally"]
+            and r["date"] > newest][:LEAD]
+    for r in lead:
+        r["money"] = _money(con, r["id"])
+    lead.sort(key=lambda r: (r["date"], (r["money"] or {}).get("amount", 0)),
+              reverse=True)
+    led = {r["id"] for r in lead}
+    divided = {"lead": lead, "record": record,
+               "room": [r for r in room if r["id"] not in led][:want]}
 
     # A case the board could not settle. Ordered by how many times it came
     # back, because that IS the story - five continuances over ten months is

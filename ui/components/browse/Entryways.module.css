@@ -397,3 +397,48 @@
     min-height: 0;
   }
 }
+
+/* --------------------------------------------------- the newest split votes
+ * Set apart from the lanes and larger than their rows: this is the one part
+ * of the card that is news. It does not scroll, so it cannot be scrolled past. */
+.lead {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-2);
+  padding: var(--sp-3);
+  background: var(--wait-soft);
+  border-inline-start: 3px solid var(--wait);
+  border-radius: var(--radius-sm);
+}
+
+.leadList {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(16rem, 100%), 1fr));
+  gap: var(--sp-3) var(--sp-4);
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.leadRow {
+  display: flex;
+  flex-direction: column;
+  gap: 0.3rem;
+  font-size: var(--text-xs);
+  color: var(--ink-2);
+  text-decoration: none;
+}
+
+.leadTitle {
+  font-family: var(--font-record);
+  font-size: var(--text-base);
+  font-weight: 600;
+  line-height: var(--leading-snug);
+  color: var(--ink);
+  text-wrap: balance;
+}
+
+.leadRow:hover .leadTitle {
+  text-decoration: underline;
+  text-decoration-color: var(--accent-line);
+}

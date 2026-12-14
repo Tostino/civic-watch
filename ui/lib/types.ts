@@ -429,9 +429,16 @@ export interface DividedInRoom extends DividedBase {
   quote: string;
   video_id: string;
   seconds: number;
+  /** The count the chair announced, when `kind` is a vote that had one. */
+  tally: { passed: boolean; ayes: number; nays: number } | null;
+  /** Lead rows only: the sum named most in the discussion, and the sentence
+   *  that first names it. A quotation from the recording, never a summary. */
+  money?: { amount: number; mentions: number; quote: string; video_id: string; seconds: number } | null;
 }
 
 export interface Divided {
+  /** Split votes newer than anything the minutes hold. Empty once they catch up. */
+  lead: DividedInRoom[];
   record: DividedInRecord[];
   room: DividedInRoom[];
 }
