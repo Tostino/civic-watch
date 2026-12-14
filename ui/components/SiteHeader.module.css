@@ -160,6 +160,20 @@
   .link {
     padding: 0.35rem 0.4rem;
   }
+
+  /* One line or none. Wrapped, the name read "Pas / Wat" at 390px: two
+   * clipped half-words where the site's name should be. */
+  .name {
+    white-space: nowrap;
+  }
+
+  .inner {
+    gap: var(--sp-2);
+  }
+
+  .nav {
+    gap: 0;
+  }
 }
 
 /*
@@ -178,7 +192,10 @@
  * when something has to go. /about links the repository in prose for anyone
  * who wants it at this width.
  */
-@media (max-width: 23rem) {
+/* Raised from 23rem to 26rem: with the code link in the row the name had 54px
+ * of the 118 it needs on a 390px phone, which is most phones. The link out of
+ * the archive is still the one to lose, and now loses before the name does. */
+@media (max-width: 26rem) {
   .repo {
     display: none;
   }

@@ -431,14 +431,9 @@ export interface DividedInRoom extends DividedBase {
   seconds: number;
   /** The count the chair announced, when `kind` is a vote that had one. */
   tally: { passed: boolean; ayes: number; nays: number } | null;
-  /** Lead rows only: the sum named most in the discussion, and the sentence
-   *  that first names it. A quotation from the recording, never a summary. */
-  money?: { amount: number; mentions: number; quote: string; video_id: string; seconds: number } | null;
 }
 
 export interface Divided {
-  /** Split votes newer than anything the minutes hold. Empty once they catch up. */
-  lead: DividedInRoom[];
   record: DividedInRecord[];
   room: DividedInRoom[];
 }
@@ -471,7 +466,31 @@ export interface DecidedDay {
   notable: { id: number; code: string | null; title: string | null; outcome: Outcome }[];
 }
 
+/** One split vote at the newest meeting, as the recording caught it. */
+export interface LatestVote {
+  id: number;
+  /** Plain words: the sum lifted out, the county's acronyms spelled out. */
+  title: string;
+  /** Dollars. From the title, or failing that the figure said most often. */
+  amount: number | null;
+  amount_basis: "title" | "said" | null;
+  tally: { passed: boolean; ayes: number; nays: number };
+  video_id: string;
+  /** Where the chair announces the count. */
+  seconds: number;
+}
+
+/** The newest meeting's split votes. Null once the minutes hold them. */
+export interface LatestMeeting {
+  meeting_id: number;
+  date: string;
+  body: string;
+  seconds: number;
+  votes: LatestVote[];
+}
+
 export interface Highlights {
+  latest?: LatestMeeting | null;
   divided: Divided;
   continued: ContinuedCase[];
   decided: DecidedDay[];

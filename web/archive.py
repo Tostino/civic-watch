@@ -332,6 +332,11 @@ _MONEY = re.compile(
     r"|\b(" + "|".join(_WORDS) + r"|\d+(?:\.\d+)?)\s+"
     r"(thousand|million|billion)\s+dollars?\b", re.I)
 
+def _value(m):
+    digits, scale = (m.group(1), m.group(2)) if m.group(1) else (m.group(3), m.group(4))
+    d = digits.lower().replace(",", "")
+    return (_WORDS[d] if d in _WORDS else float(d)) * _SCALE.get((scale or "").lower(), 1)
+
 def _money(con, item_id, want=240):
     rows = con.execute("""
         SELECT u.video_id, u.start, u.text
@@ -346,9 +351,7 @@ def _money(con, item_id, want=240):
         text += r["text"].strip() + " "
     found = []
     for m in _MONEY.finditer(text):
-        digits, scale = (m.group(1), m.group(2)) if m.group(1) else (m.group(3), m.group(4))
-        d = digits.lower().replace(",", "")
-        value = (_WORDS[d] if d in _WORDS else float(d)) * _SCALE.get((scale or "").lower(), 1)
+        value = _value(m)
         if value >= 1000:
             found.append((value, m))
     if not found:
@@ -391,7 +394,54 @@ def _tighten(text, kind, want=240):
     # start of what the member said.
     return ("…" + out) if start == 0 and out[:1].islower() else out
 
-LEAD = 2
+LEAD = 3
+
+# What the county calls things, against what a resident would. A short fixed
+# list and not a model: a headline on the front page is rewritten by a rule a
+# person can read, or it is not rewritten. CDBG-DR is HUD's disaster recovery
+# block grant, which in this county is the money for Idalia, Helene and Milton.
+PLAIN = [(re.compile(r"\bCDBG[- ]?DR\b(\s+fund(?:s|ing))?", re.I),
+          lambda m: "federal hurricane recovery" + (m.group(1) or " grant"))]
+
+def _latest(con, room, newest_minutes):
+    """THE NEWEST MEETING'S SPLIT VOTES, as the page's lead.
+
+    Minutes arrive weeks late, so for the latest meeting the recording is the
+    only place a split vote exists - and on 8 December 2026 that was $9
+    million of hurricane money for sheriff's drones, which the page did not
+    show at all. Votes newer than anything the minutes hold lead the page
+    until the minutes catch up; then they are in the record and this is None.
+    """
+    votes = [r for r in room if r["kind"] == "vote" and r["tally"]
+             and r["date"] > newest_minutes]
+    if not votes:
+        return None
+    mid = votes[0]["meeting_id"]          # room is newest first
+    out = []
+    for r in [v for v in votes if v["meeting_id"] == mid][:LEAD]:
+        title, amount, basis = r["title"] or "", None, None
+        # The sum in the title is the segmenter's reading of the whole item;
+        # failing that, the figure the discussion named most. Either way the
+        # headline does not say it twice.
+        m = _MONEY.search(title)
+        if m and _value(m) >= 1000:
+            amount, basis = _value(m), "title"
+            title = re.sub(r"\s{2,}", " ", title[:m.start()] + title[m.end():]).strip()
+        else:
+            money = _money(con, r["id"])
+            if money:
+                amount, basis = money["amount"], "said"
+        for pat, to in PLAIN:
+            title = pat.sub(to, title)
+        out.append({"id": r["id"], "title": title, "amount": amount,
+                    "amount_basis": basis, "tally": r["tally"],
+                    "video_id": r["video_id"], "seconds": r["seconds"]})
+    out.sort(key=lambda v: v["amount"] or 0, reverse=True)
+    seconds = con.execute(
+        "SELECT COALESCE(SUM(duration), 0) FROM videos "
+        "WHERE meeting_id = %s AND transcribed", (mid,)).fetchone()[0]
+    return {"meeting_id": mid, "date": votes[0]["date"], "body": votes[0]["body"],
+            "seconds": seconds, "votes": out}
 
 def highlights(con, limit=6, divided_limit=None):
     """- curated entry points, so arriving does not require a question."""
@@ -399,21 +449,9 @@ def highlights(con, limit=6, divided_limit=None):
     want = divided_limit or limit
     # LEAD more than asked for, so lifting the lead out leaves the lane full.
     room = _divided_room(con, want + LEAD, [r["id"] for r in record])
-    # THE NEWEST SPLIT VOTES, AHEAD OF BOTH LANES. Minutes arrive weeks late,
-    # so for the latest meeting the recording is the only place a split vote
-    # exists - and on 8 December 2026 that was $9 million of hurricane money
-    # for sheriff's drones, sitting sixth in a scrolling list. A vote newer
-    # than anything the minutes hold leads the card until the minutes catch
-    # up, then it is in their lane and this is empty again.
-    newest = record[0]["date"] if record else ""
-    lead = [r for r in room if r["kind"] == "vote" and r["tally"]
-            and r["date"] > newest][:LEAD]
-    for r in lead:
-        r["money"] = _money(con, r["id"])
-    lead.sort(key=lambda r: (r["date"], (r["money"] or {}).get("amount", 0)),
-              reverse=True)
-    led = {r["id"] for r in lead}
-    divided = {"lead": lead, "record": record,
+    latest = _latest(con, room, record[0]["date"] if record else "")
+    led = {v["id"] for v in latest["votes"]} if latest else set()
+    divided = {"record": record,
                "room": [r for r in room if r["id"] not in led][:want]}
 
     # A case the board could not settle. Ordered by how many times it came
@@ -471,7 +509,8 @@ def highlights(con, limit=6, divided_limit=None):
              ORDER BY (ai.outcome IN ('denied','no_action')) DESC, ai.seq
              LIMIT 2""", (d["meeting_id"], NAY_SQL))]
 
-    return {"divided": divided, "continued": continued, "decided": decided}
+    return {"latest": latest, "divided": divided, "continued": continued,
+            "decided": decided}
 
 # --------------------------------------------------------------- the issues
 # --------------------------------------------------------------- the issues

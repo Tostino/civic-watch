@@ -70,8 +70,7 @@ export function MoreWays({ h }: { h: Highlights }) {
  * argument over licence-plate cameras came to be missing from this page.
  */
 export function DividedSection({ d, fill }: { d: Divided; /** Take the height it is given. */ fill?: boolean }) {
-  const lead = d.lead ?? [];
-  const empty = !lead.length && !d.record.length && !d.room.length;
+  const empty = !d.record.length && !d.room.length;
   return (
     <section className={`${s.divided} ${fill ? s.fill : ""}`} aria-labelledby="divided-head">
       <header className={s.dividedHead}>
@@ -84,45 +83,6 @@ export function DividedSection({ d, fill }: { d: Divided; /** Take the height it
           Almost everything passes without an argument. These are the times it did not.
         </p>
       </header>
-
-      {/* Ahead of both lanes, because for the latest meeting there are no
-          minutes yet and the recording is the only place the vote exists. */}
-      {lead.length ? (
-        <div className={s.lead}>
-          <h3 className={s.laneHead}>
-            <span className={s.laneWhat}>
-              Newest split {lead.length > 1 ? "votes" : "vote"}
-            </span>
-            <span className={`${s.laneWhy} ${s.inferred}`}>
-              from the recording; the minutes are not published yet
-            </span>
-          </h3>
-          <ul className={s.leadList}>
-            {lead.map((r) => (
-              <li key={r.id}>
-                <Link href={`/item/${r.id}`} className={s.leadRow}>
-                  <span className={s.dTop}>
-                    <span className={s.when}>{meetingDate(r.date, "short")}</span>
-                    {r.tally ? (
-                      <span className={s.kindVote}>
-                        {r.tally.passed ? "passed" : "failed"} {r.tally.ayes} to {r.tally.nays}
-                      </span>
-                    ) : null}
-                  </span>
-                  <span className={s.leadTitle}>
-                    {shortTitle(r.title, 96) || "(no title published)"}
-                  </span>
-                  {r.money ? (
-                    <span className={s.quote}>
-                      <q>{r.money.quote}</q>
-                    </span>
-                  ) : null}
-                </Link>
-              </li>
-            ))}
-          </ul>
-        </div>
-      ) : null}
 
       {empty ? (
         <p className={s.none}>Nothing found.</p>
@@ -291,5 +251,6 @@ function parts(d: DecidedDay): string[] {
 /** "Oakley and Starkey", "Weightman, Yeager and Mariano". */
 function list(names: string[]): string {
   if (names.length < 2) return names[0] ?? "";
+  if (names.length === 2) return `${names[0]} and ${names[1]}`;
   return `${names.slice(0, -1).join(", ")}, and ${names[names.length - 1]}`;
 }

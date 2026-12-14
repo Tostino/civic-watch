@@ -4,6 +4,7 @@ import { BodyPicker } from "@/components/browse/BodyPicker";
 import { Collection } from "@/components/browse/Collection";
 import { DividedSection, MoreWays } from "@/components/browse/Entryways";
 import { Issues } from "@/components/browse/Issues";
+import { LatestVotes } from "@/components/browse/LatestVotes";
 import { TimeAxis } from "@/components/browse/TimeAxis";
 import { SearchBox } from "@/components/search/SearchBox";
 import { ApiError, getBodies, getHighlights, getIssues, getMeetings, getOverview } from "@/lib/api";
@@ -82,8 +83,16 @@ export default async function BrowsePage({ searchParams }: Props) {
     // rows in the raw table are events that have not happened - no agenda, no
     // minutes, no recording - and sorting by date puts every one of them above
     // the actual record. CivicClerk splits Past / Coming Up and is right to.
-    getMeetings({ body, year, month, when: "past", limit: filtered ? 400 : LATEST }),
+    getMeetings({ body, year, month, when: "past", limit: filtered ? 400 : LATEST * 5 }),
   ]);
+
+  // The first screen lists meetings there is something to open. A third of
+  // the newest rows are advisory bodies with no agenda, no minutes and no
+  // recording, and each one took a row from a meeting that has all three. The
+  // year view still lists every meeting, empty or not.
+  const shown = filtered
+    ? page.meetings
+    : page.meetings.filter((m) => m.items || m.decided || m.videos).slice(0, LATEST);
 
   // Bodies this archive actually holds something for. The county's portal
   // lists sixteen, most of them advisory committees with nothing behind them.
@@ -126,7 +135,7 @@ export default async function BrowsePage({ searchParams }: Props) {
   }
 
   /** The year the unfiltered sample came from, for the link out of it. */
-  const latest = !filtered && page.total > page.meetings.length
+  const latest = !filtered && page.total > shown.length
     ? page.meetings[0]?.date.slice(0, 4)
     : undefined;
 
@@ -226,15 +235,17 @@ export default async function BrowsePage({ searchParams }: Props) {
               latest meetings 2,000px down - the archive describing itself
               before showing anything it holds. The description is still here,
               below, for the reader who wants it. */}
+          {highlights?.latest ? <LatestVotes m={highlights.latest} /> : null}
+
           <div className={s.now}>
             <section className={s.latest} aria-label="Latest meetings">
               {listHead}
               <ul className={s.list}>
-                {page.meetings.map((m) => (
+                {shown.map((m) => (
                   <MeetingRow key={m.id} m={m} compact />
                 ))}
               </ul>
-              {!page.meetings.length ? <p className={s.none}>No meetings yet.</p> : null}
+              {!shown.length ? <p className={s.none}>No meetings yet.</p> : null}
             </section>
             {highlights ? (
               <div className={s.side}>
