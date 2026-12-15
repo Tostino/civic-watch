@@ -8,10 +8,16 @@
            dict_row would have forced hundreds of unrelated edits across the
            pipeline for no benefit."""
 import os
+import threading
 from collections.abc import Mapping
 
 import psycopg
 from pgvector.psycopg import register_vector
+from pgvector.psycopg.bit import register_bit_info
+from pgvector.psycopg.halfvec import register_halfvec_info
+from pgvector.psycopg.sparsevec import register_sparsevec_info
+from pgvector.psycopg.vector import register_vector_info
+from psycopg.types import TypeInfo
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DATA = os.path.join(ROOT, "data")
@@ -87,9 +93,54 @@ def row_factory(cursor):
     return lambda vals: Row(cols, vals)
 
 
+# THE VECTOR TYPES ARE REGISTERED ONCE A PROCESS, NOT ONCE A CONNECTION.
+#
+# pgvector's register_vector builds six new dumper classes on every call and
+# asks the server for four type descriptions. Called per connection it leaves
+# about 23 KB behind each time that is never freed - measured: 25,193 bytes an
+# iteration over 1,500 connect/close pairs, against 0 without it. The API opens
+# a connection per request, so that is 23 KB a request, and under a crawler
+# sending three million requests a day it was 54 GB: the kernel killed the API
+# on 14 and again on 15 December 2026 and the site went down both times.
+#
+# Registered on psycopg's global map instead, every later connection inherits
+# the adapters when it is created and nothing is built or fetched again.
+_vector_lock = threading.Lock()
+_vector_dsn = None
+
+
+class _Everywhere:
+    """What pgvector's register functions want: something with `.adapters`."""
+    adapters = psycopg.adapters
+
+
+def _vector_types(con, where):
+    """True if `where` already carries the vector types for this database."""
+    global _vector_dsn
+    if _vector_dsn == where:
+        return True
+    with _vector_lock:
+        if _vector_dsn is None:
+            ctx = _Everywhere()
+            register_vector_info(ctx, TypeInfo.fetch(con, "vector"))
+            register_bit_info(ctx, TypeInfo.fetch(con, "bit"))
+            for name, reg in (("halfvec", register_halfvec_info),
+                              ("sparsevec", register_sparsevec_info)):
+                info = TypeInfo.fetch(con, name)
+                if info is not None:
+                    reg(ctx, info)
+            _vector_dsn = where
+    # This connection was made before the global map had them (the first one),
+    # or belongs to another database, whose type oids are its own (the
+    # sandbox). Either way it is registered directly, as before.
+    return False
+
+
 def connect(autocommit=False):
-    con = psycopg.connect(dsn(), autocommit=autocommit, row_factory=row_factory)
-    register_vector(con)
+    where = dsn()
+    con = psycopg.connect(where, autocommit=autocommit, row_factory=row_factory)
+    if not _vector_types(con, where):
+        register_vector(con)
     # The cluster default of 4.0 assumes spinning disks. At that cost the
     # planner priced the HNSW index above a parallel sequential scan and never
     # used it - 128 ms per vector search instead of 10, with nothing in the
