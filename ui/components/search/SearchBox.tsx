@@ -65,6 +65,7 @@ export function SearchBox({
           id={id}
           name="q"
           type="search"
+          maxLength={500}
           className={s.input}
           defaultValue={q}
           autoComplete="off"

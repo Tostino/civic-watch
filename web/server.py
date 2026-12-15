@@ -292,11 +292,24 @@ def api_tools(request, con):
 def api_tool(request, con):
     one = _one(request)
     args = {k: one(k) for k in request.query_params}
+    name = request.path_params["name"]
+    # The same encoder as /api/find, reached by another door, and this door had
+    # no limiter on it at all: eight at once ran where find allows four.
+    release = None
+    if name in limits.MCP_HEAVY:
+        try:
+            release = limits.search_reserve(limits.client_ip(request))
+        except limits.Throttled as t:
+            return _json(request, {"error": t.message, "kind": t.kind}, 429,
+                         {"Retry-After": str(t.retry_after)} if t.retry_after
+                         else None)
     try:
-        return _json(request, tools.call(con, request.path_params["name"],
-                                         args))
+        return _json(request, tools.call(con, name, args))
     except tools.ToolError as e:
         return _json(request, {"error": str(e)}, 400)
+    finally:
+        if release:
+            release()
 
 @reads
 def api_find(request, con):

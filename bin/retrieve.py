@@ -1,5 +1,6 @@
 """Hybrid retrieval over the passage index, in Postgres."""
 import re
+import threading
 
 import numpy as np
 
@@ -23,6 +24,24 @@ EF_SEARCH = 1000
 # empty page, because it says the archive contains something it does not.
 DENSE_FLOOR = 0.55
 
+# THE QUERY ENCODER READS AT MOST THIS MANY TOKENS. The model ships no sentence
+# config, so left alone it takes its limit from the transformer: 32,768 tokens,
+# with attention memory that grows as the square of the length. Nothing above
+# this file capped a query, so one 60,000-character URL to /api/find held 16 GB
+# for five minutes on the reader container, and on 14 December 2026 the process
+# reached 54 GB, the kernel killed it and the site was down for three hours.
+# A question is a sentence. 256 tokens is about 1,400 characters of English,
+# measured at under two seconds and no extra memory; anything past it is cut
+# here, on every path, whatever the caller forgot to check.
+QUERY_MAX_TOKENS = 256
+
+# And at most this many at once, across /api/find, /api/tool, /mcp and the
+# agent together. Each of those has its own limiter and they do not know about
+# each other, so their encodes stacked. The model is the shared thing, so the
+# ceiling lives with the model.
+ENCODES_AT_ONCE = 4
+_encoding = threading.BoundedSemaphore(ENCODES_AT_ONCE)
+
 _model = None
 
 
@@ -32,15 +51,19 @@ def model(device=None):
     if _model is None:
         import torch
         from sentence_transformers import SentenceTransformer
-        _model = SentenceTransformer(MODEL_ID, device=device,
-                                     model_kwargs={"torch_dtype": torch.float16})
+        m = SentenceTransformer(MODEL_ID, device=device,
+                                model_kwargs={"torch_dtype": torch.float16})
+        m.max_seq_length = QUERY_MAX_TOKENS
+        _model = m
     return _model
 
 
 def encode(query, device=None):
-    return model(device or DEVICE).encode([query], prompt_name="web_search_query",
-                                convert_to_numpy=True, normalize_embeddings=True,
-                                show_progress_bar=False)[0].astype(np.float32)
+    with _encoding:
+        return model(device or DEVICE).encode(
+            [query], prompt_name="web_search_query", convert_to_numpy=True,
+            normalize_embeddings=True,
+            show_progress_bar=False)[0].astype(np.float32)
 
 
 def bm25(con, query, limit=300):

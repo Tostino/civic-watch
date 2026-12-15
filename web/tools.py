@@ -10,6 +10,9 @@ from urllib.parse import quote
 
 import archive
 
+# The longest query any tool accepts, in characters. See _short_enough.
+QUERY_MAX = 500
+
 # `retrieve` needs torch and a GPU for its dense arm, and pulling that in at
 # import time would cost the API server 6 seconds and 2 GB whether or not
 # anybody searches. Bound on first use instead.
@@ -1081,7 +1084,7 @@ SPECS = [
                 # bottom and reaches for what it read first, so it runs: what to
                 # look for, WHERE to look, how much to take back, and only then
                 # the filters that exclude silently.
-                "query": {"type": "string",
+                "query": {"type": "string", "maxLength": QUERY_MAX,
                           "description": "Natural language, or exact terms. "
                                          "Both arms run on every call, so a "
                                          "reworded query has already been "
@@ -1181,7 +1184,7 @@ SPECS = [
                 # Same ordering rule as search_transcript above: what to look
                 # for, then where, then how much, then the filters that can
                 # exclude the answer without saying so.
-                "query": {"type": "string",
+                "query": {"type": "string", "maxLength": QUERY_MAX,
                           "description": "Subject words, or an item code or "
                                          "case number verbatim. Stemmed, and "
                                          "when no item holds all your words "
@@ -1557,13 +1560,26 @@ def call(con, name, args):
                             f"{', '.join(props[k]['enum'])}")
         if props[k].get("maximum") is not None:
             args[k] = min(args[k], props[k]["maximum"])
+        _short_enough(name, k, args[k], props[k].get("maxLength"))
     return _attach_urls(name, spec["run"](con, **args))
+
+
+# A QUERY IS A SENTENCE, AND IS REFUSED WHEN IT IS NOT. Integers were clamped
+# here and strings were not, so a query of any length reached the encoder, the
+# BM25 arm and the regexes. retrieve.QUERY_MAX_TOKENS is what makes the memory
+# blowup impossible; this is what tells the caller, in words, instead of
+# quietly searching for the first two paragraphs of what they pasted.
+def _short_enough(tool, arg, value, limit):
+    if limit and isinstance(value, str) and len(value) > limit:
+        raise ToolError(f"{tool}: {arg} is {len(value):,} characters and the "
+                        f"limit is {limit}. Search for a phrase, not a passage.")
 
 
 # --------------------------------------------------------------- the page
 def search(con, query, limit=25, offset=0, **facets):
     """Both sources at once, for /search."""
     query = (query or "").strip()
+    _short_enough("search", "query", query, QUERY_MAX)
     if not query:
         return {"query": "", "record": {"total": 0, "items": []},
                 "transcript": {"hits": [], "offset": 0, "returned": 0,
